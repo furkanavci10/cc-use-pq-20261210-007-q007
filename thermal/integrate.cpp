@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 
 namespace thermal {
@@ -148,5 +149,153 @@ void Integrator::validate_run(const Run& run) const {
         if (expected != run.field[index]) throw std::runtime_error("checkpoint conflicts with probe ledger");
     }
     if (!run.completed && run.field != op_.initial()) throw std::runtime_error("initial field mismatch");
+}
+
+namespace {
+double time_epsilon(double time) {
+    return 1e-10 * std::max(1.0, std::abs(time));
+}
+double clamp_fraction(double value) {
+    return std::max(0.0, std::min(1.0, value));
+}
+}
+
+std::vector<double> Integrator::sample_points(std::size_t through,
+    const std::vector<SampleRequest>& requests) const {
+    if (through > config_.stages.size()) {
+        throw std::runtime_error("sample replay target is outside the scenario");
+    }
+    const std::size_t cells = op_.initial().size();
+    for (const auto& request : requests) {
+        if (!std::isfinite(request.time) || request.time < 0 || request.cell >= cells) {
+            throw std::runtime_error("invalid exact-time sample request");
+        }
+    }
+    std::vector<std::size_t> order(requests.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        if (requests[a].time != requests[b].time) return requests[a].time < requests[b].time;
+        return a < b;
+    });
+    // Each instant belongs to the earliest stage whose end reaches it; a
+    // stage-boundary instant is sampled at the end of the earlier stage.
+    std::vector<std::size_t> owner(requests.size(), static_cast<std::size_t>(-1));
+    for (std::size_t i = 0; i < requests.size(); ++i) {
+        for (std::size_t s = 0; s < through; ++s) {
+            if (requests[i].time <= config_.stages[s].end + time_epsilon(config_.stages[s].end)) {
+                owner[i] = s;
+                break;
+            }
+        }
+        if (owner[i] == static_cast<std::size_t>(-1)) {
+            throw std::runtime_error("sample time lies outside the completed handoff prefix");
+        }
+    }
+    std::vector<double> values(requests.size(), 0.0);
+    Field field = op_.initial();
+    for (std::size_t s = 0; s < through; ++s) {
+        const double from = config_.start(s);
+        const double to = config_.stages[s].end;
+        std::vector<std::size_t> owned;
+        for (std::size_t index : order) {
+            if (owner[index] == s) owned.push_back(index);
+        }
+        auto boundary = op_.prepare(config_.stages[s]);
+        const auto count = count_steps(s, boundary, config_.step_budget);
+        Stepper method(op_, boundary, cells);
+        HeatRates unused_heat;
+        const double nominal = (to - from) / static_cast<double>(count);
+        double time = from;
+        std::size_t cursor = 0;
+        const auto consume = [&](double endpoint) {
+            while (cursor < owned.size()) {
+                const auto& request = requests[owned[cursor]];
+                if (request.time > endpoint + time_epsilon(endpoint)) break;
+                double fraction = clamp_fraction((request.time - time) / (endpoint - time));
+                const double previous = method.prior()[request.cell];
+                values[owned[cursor]] = previous + fraction * (field[request.cell] - previous);
+                ++cursor;
+            }
+        };
+        // Instants at the stage start read the carried field directly.
+        while (cursor < owned.size() &&
+               requests[owned[cursor]].time <= from + time_epsilon(from)) {
+            const auto& request = requests[owned[cursor]];
+            values[owned[cursor]] = field[request.cell];
+            ++cursor;
+        }
+        for (std::size_t i = 1; i <= count; ++i) {
+            const double next = i == count ? to : from + nominal * static_cast<double>(i);
+            const double dt = next - time;
+            method.step(field, dt, unused_heat);
+            consume(next);
+            time = next;
+        }
+        while (cursor < owned.size()) {
+            values[owned[cursor]] = field[requests[owned[cursor]].cell];
+            ++cursor;
+        }
+    }
+    return values;
+}
+
+std::vector<LegTrace> Integrator::trace_legs(std::size_t through,
+    const std::vector<TrajectoryLeg>& legs, double threshold) const {
+    if (through > config_.stages.size() || !std::isfinite(threshold)) {
+        throw std::runtime_error("invalid trajectory trace request");
+    }
+    const std::size_t cells = op_.initial().size();
+    for (const auto& leg : legs) {
+        if (!std::isfinite(leg.from) || !std::isfinite(leg.to) || leg.to <= leg.from ||
+            leg.cell >= cells) {
+            throw std::runtime_error("invalid trajectory leg");
+        }
+    }
+    std::vector<LegTrace> traces(legs.size());
+    Field field = op_.initial();
+    for (std::size_t s = 0; s < through; ++s) {
+        const double from = config_.start(s);
+        const double to = config_.stages[s].end;
+        auto boundary = op_.prepare(config_.stages[s]);
+        const auto count = count_steps(s, boundary, config_.step_budget);
+        Stepper method(op_, boundary, cells);
+        HeatRates unused_heat;
+        const double nominal = (to - from) / static_cast<double>(count);
+        double time = from;
+        for (std::size_t i = 1; i <= count; ++i) {
+            const double next = i == count ? to : from + nominal * static_cast<double>(i);
+            const double dt = next - time;
+            method.step(field, dt, unused_heat);
+            for (std::size_t k = 0; k < legs.size(); ++k) {
+                const auto& leg = legs[k];
+                const double u = std::max(time, leg.from);
+                const double v = std::min(next, leg.to);
+                if (!(v > u + time_epsilon(u))) continue;
+                const auto temperature_at = [&](double when) {
+                    const double fraction = clamp_fraction((when - time) / dt);
+                    const double previous = method.prior()[leg.cell];
+                    return previous + fraction * (field[leg.cell] - previous);
+                };
+                const double tu = temperature_at(u);
+                const double tv = temperature_at(v);
+                auto& trace = traces[k];
+                if (!trace.initialized) {
+                    trace.leg = leg;
+                    trace.evidence = initial_exposure(tu, threshold, u);
+                    trace.start_temperature = tu;
+                    trace.initialized = true;
+                }
+                observe(trace.evidence, tu, tv, threshold, u, v);
+                trace.end_temperature = tv;
+            }
+            time = next;
+        }
+    }
+    for (std::size_t k = 0; k < legs.size(); ++k) {
+        if (!traces[k].initialized) {
+            throw std::runtime_error("trajectory leg never overlaps the replayed prefix");
+        }
+    }
+    return traces;
 }
 }

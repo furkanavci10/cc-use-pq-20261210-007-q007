@@ -23,8 +23,7 @@ bool valid_temperature(double value) {
     return std::isfinite(value) && value >= -200 && value <= 1000;
 }
 }
-std::vector<SurveyPoint> read_survey(const std::filesystem::path& path) {
-    const auto bytes = read_file(path, 256 * 1024);
+std::vector<SurveyPoint> parse_survey(const std::string& bytes) {
     std::istringstream lines(bytes);
     std::string line;
     std::vector<SurveyPoint> result;
@@ -60,6 +59,10 @@ std::vector<SurveyPoint> read_survey(const std::filesystem::path& path) {
     }
     if (!heading || result.empty()) throw std::runtime_error("survey has no observations");
     return result;
+}
+
+std::vector<SurveyPoint> read_survey(const std::filesystem::path& path) {
+    return parse_survey(read_file(path, 256 * 1024));
 }
 
 std::vector<SurveyResult> compare_survey(const Config& config, const Run& run,
@@ -99,5 +102,59 @@ std::string survey_report(const std::vector<SurveyResult>& results) {
     out << "residuals " << results.size() << ' ' << misses << ' ' << peak << ' '
         << std::sqrt(static_cast<double>(squares / results.size())) << '\n';
     return out.str();
+}
+
+std::string render_certificate(const Config& config, const Run& run,
+    const std::vector<SurveyPoint>& measurements, const std::string& survey_bytes,
+    const std::vector<SurveyResult>& results) {
+    Integrator(config).validate_run(run);
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::setprecision(std::numeric_limits<double>::max_digits10);
+    out << "scenario " << hex_fingerprint(fingerprint(canonical_config(config))) << '\n';
+    out << "survey " << hex_fingerprint(fingerprint(survey_bytes)) << '\n';
+    out << "progress " << run.completed << ' ' << config.stages.size() << ' ' << run.steps << '\n';
+    std::size_t within = 0;
+    for (const auto& row : results) {
+        if (row.within) ++within;
+    }
+    out << "certified-rows " << measurements.size() << ' ' << within << ' '
+        << measurements.size() - within << '\n';
+    out << survey_report(results);
+    out << "basis independent-fixed-probe\n";
+    out << "disposition " << (within == results.size() ? "confirmed" : "deviation") << '\n';
+    return envelope("CERTIFICATE", out.str());
+}
+
+void verify_certificate(const std::filesystem::path& certificate_path,
+    const Config& config, const std::filesystem::path& survey_path) {
+    const auto saved = read_file(certificate_path, 1024 * 1024);
+    const auto body = open_envelope(saved, "CERTIFICATE");
+    const auto survey_bytes = read_file(survey_path, 256 * 1024);
+    std::istringstream in(body);
+    in.imbue(std::locale::classic());
+    std::string tag, identity;
+    if (!(in >> tag >> identity) || tag != "scenario" ||
+        identity != hex_fingerprint(fingerprint(canonical_config(config)))) {
+        throw std::runtime_error("certificate belongs to a different scenario");
+    }
+    if (!(in >> tag >> identity) || tag != "survey" ||
+        identity != hex_fingerprint(fingerprint(survey_bytes))) {
+        throw std::runtime_error("certificate survey does not match the supplied record");
+    }
+    std::size_t completed = 0, stages = 0, steps = 0;
+    if (!(in >> tag >> completed >> stages >> steps) || tag != "progress" ||
+        completed == 0 || completed > config.stages.size() || stages != config.stages.size()) {
+        throw std::runtime_error("certificate progress does not match scenario");
+    }
+    const auto measurements = parse_survey(survey_bytes);
+    Integrator solver(config);
+    auto run = solver.begin();
+    solver.advance(run, completed);
+    const auto results = compare_survey(config, run, measurements);
+    const auto expected = render_certificate(config, run, measurements, survey_bytes, results);
+    if (saved != expected) {
+        throw std::runtime_error("certificate differs from deterministic recomputation");
+    }
 }
 }

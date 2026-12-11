@@ -1,0 +1,8 @@
+SURVEY 1
+# Independent fixed probe reference measurements at stage ends.
+warm ref-buf 7.799579615543989 0.15
+warm ref-core 4.016895717842614 0.15
+handoff ref-buf 7.332732817622119 0.15
+handoff ref-core 4.2335799652043615 0.15
+rest ref-buf 6.555120625809555 0.15
+rest ref-core 7.005770843491369 0.15

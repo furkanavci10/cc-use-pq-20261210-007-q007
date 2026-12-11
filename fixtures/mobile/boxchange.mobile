@@ -1,0 +1,20 @@
+MOBILE 1
+# Mobile recorder group comparison record (synthetic).
+# Anchor coordinates are coarse grid cells of boxchange.therm.
+anchor rec1 old 2 12
+anchor rec1 core 24 12
+route rec1 old core
+meter rec1 6.0 100.0
+team rec1 alpha 18.6
+team rec1 beta 21.4
+sample rec1 s01 2.0 4.971184210602964 0.1 side old
+sample rec1 s02 5.0 6.4568550535331335 0.1 side old
+sample rec1 s03 8.0 7.3752597853432595 0.1 side old
+sample rec1 s04 11.0 7.84622040875813 0.1 side old
+sample rec1 s05 14.0 7.563728903296485 0.1 side old
+sample rec1 s06 17.5 7.384692799572469 0.1 side old
+sample rec1 s07 19.2 7.344441466304901 0.1 among old core
+sample rec1 s08 19.8 7.335284757710504 0.1 among old core
+sample rec1 s09 20.2 4.239616456651787 0.1 among old core
+sample rec1 s10 20.9 4.261458561672537 0.1 among old core
+sample rec1 s11 22.5 4.472220353837724 0.1 among old core

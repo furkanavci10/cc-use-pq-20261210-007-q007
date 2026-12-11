@@ -8,6 +8,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 scene="$root/fixtures/handoff.therm"
 "$test_suite" numerics
+"$test_suite" mobile
 "$app" run "$scene" "$work/full"
 "$app" pause "$scene" 2 "$work/checkpoint"
 "$app" resume "$scene" "$work/checkpoint" "$work/resumed"
@@ -17,4 +18,5 @@ cmp "$work/full" "$work/resumed"
 grep '^reading west-rim transfer ' "$work/west"
 grep '^outcome review$' "$work/west"
 "$app" section "$scene" "$work/checkpoint" 0 9 2 12 6
+sh "$root/tools/mobile_flow.sh" "$app" "$root" "$work/mobile"
 "$app" measure "$root/fixtures/memory.therm" 98304

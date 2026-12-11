@@ -2,11 +2,13 @@
 #include "continuity/files.hpp"
 #include "continuity/report.hpp"
 #include "evidence/field-review.hpp"
+#include "evidence/mobile.hpp"
 #include "evidence/survey.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -22,6 +24,12 @@ void usage(std::ostream& out) {
         << "thermal-handoff verify <scenario> <report>\n"
         << "thermal-handoff measure <scenario> <maximum-KiB>\n"
         << "thermal-handoff compare <scenario> <checkpoint> <survey>\n"
+        << "thermal-handoff certify <scenario> <checkpoint> <survey> <certificate>\n"
+        << "thermal-handoff verify-cert <scenario> <survey> <certificate>\n"
+        << "thermal-handoff mobile <scenario> <checkpoint> <mobile-record> "
+           "[<locations>] <verdict>\n"
+        << "thermal-handoff recheck <scenario> <checkpoint> <mobile-record> "
+           "[<locations>] <verdict>\n"
         << "thermal-handoff section <scenario> <checkpoint> <x0> <x1> <y0> <y1> <threshold>\n";
 }
 
@@ -50,6 +58,53 @@ int process(const std::vector<std::string>& args) {
         const auto results = compare_survey(config, load_checkpoint(args[2], config), read_survey(args[3]));
         std::cout << survey_report(results);
         return std::any_of(results.begin(), results.end(), [](const auto& row) { return !row.within; }) ? 3 : 0;
+    }
+    if (command == "certify" && args.size() == 5) {
+        const auto config = load_config(args[1]);
+        const auto run = load_checkpoint(args[2], config);
+        const auto survey_bytes = read_file(args[3], 256 * 1024);
+        const auto measurements = parse_survey(survey_bytes);
+        const auto results = compare_survey(config, run, measurements);
+        write_once(args[4], render_certificate(config, run, measurements, survey_bytes, results));
+        std::cout << survey_report(results);
+        const bool failed = std::any_of(results.begin(), results.end(),
+            [](const auto& row) { return !row.within; });
+        std::cout << "certificate " << args[4] << " disposition=" << (failed ? "deviation" : "confirmed")
+                  << '\n';
+        return failed ? 3 : 0;
+    }
+    if (command == "verify-cert" && args.size() == 4) {
+        verify_certificate(args[3], load_config(args[1]), args[2]);
+        std::cout << "certificate verified\n";
+        return 0;
+    }
+    if ((command == "mobile" || command == "recheck") && (args.size() == 5 || args.size() == 6)) {
+        const auto config = load_config(args[1]);
+        const auto run = load_checkpoint(args[2], config);
+        const auto record_bytes = read_file(args[3], 512 * 1024);
+        const auto record = read_mobile(args[3]);
+        std::optional<LocationResolution> locations;
+        std::optional<std::string> location_bytes;
+        if (args.size() == 6) {
+            location_bytes = read_file(args[4], 64 * 1024);
+            locations = read_locations(args[4], record);
+        }
+        const LocationResolution* location_ptr = locations ? &*locations : nullptr;
+        const std::string* location_bytes_ptr = location_bytes ? &*location_bytes : nullptr;
+        if (command == "recheck") {
+            verify_mobile_verdict(args.back(), config, run, record, location_ptr, record_bytes,
+                location_bytes_ptr);
+            std::cout << "mobile verdict verified " << args.back() << '\n';
+            return 0;
+        }
+        const auto comparison = compare_mobile(config, run, record, location_ptr);
+        write_once(args.back(), render_mobile_verdict(config, run, record, location_ptr,
+            comparison, record_bytes, location_bytes_ptr));
+        std::cout << mobile_body(config, run, record, location_ptr, comparison, record_bytes,
+            location_bytes_ptr);
+        std::cout << "mobile-verdict " << args.back() << " disposition=" << comparison.disposition
+                  << '\n';
+        return comparison.deviation > 0 ? 3 : 0;
     }
     if (command == "section" && args.size() == 8) {
         const auto config = load_config(args[1]);

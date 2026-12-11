@@ -1,0 +1,15 @@
+THERMAL 1
+# Synthetic box-change case: mobile recorder rec1 moves from the west
+# buffer anchor (2,12) to the core anchor (24,12) at t=20 s.
+grid 48 24 0.12 0.06
+clock 0.01 200000
+material buffer 0.14 0.11 14000.0
+material core 0.9 0.55 20000.0
+block 0 6 0 24 buffer 4.0
+block 6 42 0 24 core 4.0
+block 42 48 0 24 buffer 4.0
+stage warm 10.0 0.0 film 17.0 12.0 insulated insulated insulated
+stage handoff 20.0 0.0 film 14.0 6.0 insulated insulated film 8.0 4.0
+stage rest 30.0 0.0 film 6.0 12.0 fixed 20.0 insulated fixed 16.0
+probe ref-buf 2 12 6.0 100.0
+probe ref-core 24 12 6.0 100.0

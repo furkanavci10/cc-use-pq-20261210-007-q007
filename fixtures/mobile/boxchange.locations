@@ -1,0 +1,10 @@
+LOCATIONS 1
+# Post-hoc localization supplement (定位资料): confirmed move instant
+# and per-reading cells for the readings that were only candidate-set
+# evidence in the original mobile record.
+move rec1 20.0
+locate rec1 s07 at 2 12
+locate rec1 s08 at 2 12
+locate rec1 s09 at 24 12
+locate rec1 s10 at 24 12
+locate rec1 s11 at 24 12
